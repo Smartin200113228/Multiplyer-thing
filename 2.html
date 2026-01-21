@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blob P2P Multiplayer (No Server)</title>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { margin: 0; background: #0f1220; color: #eaeaf0; display: grid; grid-template-columns: 260px 1fr 260px; height: 100vh; }
+    aside { padding: 12px; background: #14183a; border-right: 1px solid #22265a; }
+    aside.right { border-right: none; border-left: 1px solid #22265a; }
+    h2 { margin: 8px 0; font-size: 16px; }
+    label { font-size: 12px; opacity: .85; }
+    input, button, textarea, select {
+      width: 100%; margin: 6px 0 10px; padding: 8px; border-radius: 8px; border: 1px solid #2b2f7a; background: #0f1220; color: #eaeaf0;
+    }
+    button { cursor: pointer; background: #3b5bff; border: none; }
+    button.secondary { background: #2b2f7a; }
+    button.warn { background: #a33; }
+    small { opacity: .7; }
+    canvas { background: radial-gradient(circle at center, #1b1f4d, #0b0e2b); display: block; width: 100%; height: 100%; }
+    #chat { height: calc(100% - 120px); overflow-y: auto; background: #0f1220; border: 1px solid #2b2f7a; border-radius: 8px; padding: 8px; }
+    .msg { margin-bottom: 6px; }
+    .me { color: #8ee3ff; }
+    .peer { color: #9dffa1; }
+    .sys { color: #ffdf8e; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .kbd { background:#0b0e2b; border:1px solid #2b2f7a; border-radius:6px; padding:2px 6px; font-size:11px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <h2>Player</h2>
+    <label>Name</label>
+    <input id="name" placeholder="Blob" value="Blob" />
+    <label>Color</label>
+    <input id="color" type="color" value="#4cc9f0" />
+
+    <h2>Connection (No Server)</h2>
+    <small>
+      This uses <b>peer‑to‑peer WebRTC</b> with <b>manual copy‑paste</b>.
+      No servers are used. Share the codes with your friend.
+    </small>
+
+    <button id="create">Create Offer</button>
+    <label>Offer Code (send to friend)</label>
+    <textarea id="offer" rows="6"></textarea>
+
+    <label>Paste Answer Code (from friend)</label>
+    <textarea id="answer" rows="6"></textarea>
+    <button id="applyAnswer" class="secondary">Apply Answer</button>
+
+    <hr style="opacity:.2" />
+    <label>Or Join</label>
+    <label>Paste Offer Code</label>
+    <textarea id="joinOffer" rows="6"></textarea>
+    <button id="createAnswer">Create Answer</button>
+    <label>Answer Code (send back)</label>
+    <textarea id="joinAnswer" rows="6"></textarea>
+
+    <small>Status: <span id="status">idle</span></small>
+  </aside>
+
+  <main>
+    <canvas id="game"></canvas>
+  </main>
+
+  <aside class="right">
+    <h2>Chat</h2>
+    <div id="chat"></div>
+    <input id="chatInput" placeholder="Type message and press Enter" />
+    <small>Move: <span class="kbd">W A S D</span> or <span class="kbd">↑ ↓ ← →</span></small>
+  </aside>
+
+<script>
+  // ---------- Canvas Game ----------
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  function resize() {
+    canvas.width = canvas.clientWidth;
+    canvas.height = canvas.clientHeight;
+  }
+  window.addEventListener('resize', resize); resize();
+
+  const me = { x: 200, y: 200, r: 18, vx: 0, vy: 0, name: 'Blob', color: '#4cc9f0' };
+  const peer = { x: 300, y: 300, r: 18, name: 'Peer', color: '#9dffa1' };
+
+  const keys = {};
+  window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+  window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+  function update() {
+    const speed = 2.4;
+    me.vx = (keys['a']||keys['arrowleft']?-1:0) + (keys['d']||keys['arrowright']?1:0);
+    me.vy = (keys['w']||keys['arrowup']?-1:0) + (keys['s']||keys['arrowdown']?1:0);
+    const len = Math.hypot(me.vx, me.vy) || 1;
+    me.x += (me.vx/len)*speed;
+    me.y += (me.vy/len)*speed;
+    me.x = Math.max(me.r, Math.min(canvas.width-me.r, me.x));
+    me.y = Math.max(me.r, Math.min(canvas.height-me.r, me.y));
+
+    draw();
+    sendState();
+    requestAnimationFrame(update);
+  }
+
+  function drawBlob(b) {
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+    ctx.fillStyle = b.color; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '12px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(b.name, b.x, b.y - b.r - 6);
+  }
+
+  function draw() {
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    drawBlob(me); drawBlob(peer);
+  }
+
+  // ---------- Chat ----------
+  const chat = document.getElementById('chat');
+  function addMsg(text, cls='sys'){
+    const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
+    chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+  }
+
+  document.getElementById('chatInput').addEventListener('keydown', e => {
+    if(e.key === 'Enter' && e.target.value.trim()){
+      send({ type:'chat', text: e.target.value });
+      addMsg('Me: ' + e.target.value, 'me');
+      e.target.value='';
+    }
+  });
+
+  // ---------- WebRTC (No Server, Manual) ----------
+  let pc, dc;
+  const status = document.getElementById('status');
+
+  function setStatus(s){ status.textContent = s; }
+
+  function makePC(){
+    pc = new RTCPeerConnection({ iceServers: [] }); // no STUN/TURN
+    pc.onicecandidate = e => {
+      if(!e.candidate) updateCodes();
+    };
+    pc.ondatachannel = e => setupDC(e.channel);
+  }
+
+  function setupDC(channel){
+    dc = channel;
+    dc.onopen = () => { setStatus('connected'); addMsg('Connected!','sys'); };
+    dc.onmessage = e => onMessage(JSON.parse(e.data));
+  }
+
+  function updateCodes(){
+    if(pc.localDescription?.type === 'offer'){
+      document.getElementById('offer').value = btoa(JSON.stringify(pc.localDescription));
+    }
+    if(pc.localDescription?.type === 'answer'){
+      document.getElementById('joinAnswer').value = btoa(JSON.stringify(pc.localDescription));
+    }
+  }
+
+  function send(obj){ if(dc?.readyState==='open') dc.send(JSON.stringify(obj)); }
+
+  function sendState(){
+    send({ type:'state', x: me.x, y: me.y, name: me.name, color: me.color });
+  }
+
+  function onMessage(m){
+    if(m.type==='chat') addMsg(m.text, 'peer');
+    if(m.type==='state'){
+      peer.x = m.x; peer.y = m.y; peer.name = m.name; peer.color = m.color;
+    }
+  }
+
+  // Create Offer
+  document.getElementById('create').onclick = async () => {
+    makePC();
+    dc = pc.createDataChannel('data'); setupDC(dc);
+    await pc.setLocalDescription(await pc.createOffer());
+    setStatus('offer created');
+  };
+
+  // Apply Answer
+  document.getElementById('applyAnswer').onclick = async () => {
+    const txt = document.getElementById('answer').value.trim(); if(!txt) return;
+    await pc.setRemoteDescription(JSON.parse(atob(txt)));
+    setStatus('answer applied');
+  };
+
+  // Join: Create Answer
+  document.getElementById('createAnswer').onclick = async () => {
+    makePC();
+    const offerTxt = document.getElementById('joinOffer').value.trim(); if(!offerTxt) return;
+    await pc.setRemoteDescription(JSON.parse(atob(offerTxt)));
+    await pc.setLocalDescription(await pc.createAnswer());
+    setStatus('answer created');
+  };
+
+  // Player inputs
+  document.getElementById('name').oninput = e => me.name = e.target.value || 'Blob';
+  document.getElementById('color').oninput = e => me.color = e.target.value;
+
+  addMsg('Open this file on BOTH computers. One creates an offer, the other creates an answer, then paste back.','sys');
+  update();
+</script>
+</body>
+</html>
